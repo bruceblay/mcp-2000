@@ -4917,7 +4917,8 @@ const isLoopEditorActive = editorSource === 'loop' && Boolean(generatedLoop)
           <div className="onboarding-lcd" onClick={(e) => e.stopPropagation()}>
             <p className="onboarding-brand">MCP 2000</p>
             <ul className="onboarding-steps">
-              <li><strong>Play pads</strong> with your keyboard, mouse, or MIDI controller</li>
+              <li><strong>Play pads</strong> with your keyboard (Z–V, A–F, Q–R, 1–4), mouse, MIDI controller, or webcam hand tracking</li>
+              <li><strong>Switch 2D &amp; 3D views</strong> anytime — use 3D hardware mode or jump into 2D for waveform chopping, mixer, and AI generation</li>
               <li><strong>Record a sequence</strong> by playing live or programming the step sequencer</li>
               <li><strong>Generate sounds</strong> — describe a kit or loop and AI builds the samples</li>
               <li><strong>Record your performance</strong> and export it as a WAV file</li>
