@@ -4,6 +4,7 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js'
 import knobsWoodUrl from '../assets/knobs-wood.webp'
 import { PROP_CATALOG, type PlacedProp, type PropId } from '../ui/deskProps'
 import { addHandTargets, type HandTarget } from '../ui/handTargets'
+import { IS_PHONE } from '../ui/phone'
 import type { SurfaceMode } from '../ui/SideDrawer'
 import { buildMpc2000 } from './buildMpc2000'
 import { buildProp3D, COASTER_H, PROP_FOOTPRINT_3D, type PropRig3D } from './buildProps3D'
@@ -189,9 +190,14 @@ export function Mpc3DScene({
     const initTheme = stateRef.current.theme
     const initSurface = scenePropsRef.current.surface
 
+    const maxDpr = IS_PHONE ? 1.5 : 2
+
     let renderer: THREE.WebGLRenderer
     try {
-      renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' })
+      renderer = new THREE.WebGLRenderer({
+        antialias: true,
+        powerPreference: IS_PHONE ? 'default' : 'high-performance',
+      })
     } catch {
       setWebglState('unavailable')
       return
@@ -207,7 +213,7 @@ export function Mpc3DScene({
     const initPose = presetPose('desk', aspectRef.current)
     camera.position.copy(initPose.pos)
 
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2))
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, maxDpr))
     renderer.setSize(width, height)
     renderer.shadowMap.enabled = true
     renderer.shadowMap.type = THREE.PCFSoftShadowMap
@@ -234,7 +240,8 @@ export function Mpc3DScene({
     const keyLight = new THREE.DirectionalLight(0xfffaf0, 1.55)
     keyLight.position.set(-28, 48, 28)
     keyLight.castShadow = true
-    keyLight.shadow.mapSize.set(2048, 2048)
+    const shadowSize = IS_PHONE ? 1024 : 2048
+    keyLight.shadow.mapSize.set(shadowSize, shadowSize)
     keyLight.shadow.camera.near = 10
     keyLight.shadow.camera.far = 165
     keyLight.shadow.camera.left = -64
@@ -243,7 +250,7 @@ export function Mpc3DScene({
     keyLight.shadow.camera.bottom = -46
     keyLight.shadow.bias = -0.00045
     keyLight.shadow.normalBias = 0.035
-    keyLight.shadow.radius = 2.8
+    keyLight.shadow.radius = IS_PHONE ? 2.0 : 2.8
     scene.add(keyLight)
 
     const fillLight = new THREE.DirectionalLight(0xd8e6fa, 0.45)
@@ -1242,6 +1249,7 @@ export function Mpc3DScene({
       aspectRef.current = w / Math.max(1, h)
       camera.aspect = aspectRef.current
       camera.updateProjectionMatrix()
+      renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, maxDpr))
       renderer.setSize(w, h)
       applyDepth()
       if (Math.abs(Math.log(aspectRef.current / prev)) > 0.15) {
@@ -1361,8 +1369,15 @@ export function Mpc3DScene({
     let contextLost = false
     let lastTime = performance.now()
 
+    const stopLoop = () => {
+      if (raf) {
+        cancelAnimationFrame(raf)
+        raf = 0
+      }
+    }
+
     const tick = (now: number) => {
-      if (contextLost) {
+      if (contextLost || document.hidden) {
         raf = 0
         return
       }
@@ -1392,13 +1407,24 @@ export function Mpc3DScene({
       renderer.render(scene, camera)
     }
 
+    const startLoop = () => {
+      if (contextLost || document.hidden || raf !== 0) return
+      lastTime = performance.now()
+      raf = requestAnimationFrame(tick)
+    }
+
+    const onVisibilityChange = () => {
+      if (document.hidden) {
+        stopLoop()
+      } else {
+        startLoop()
+      }
+    }
+
     const onContextLost = (e: Event) => {
       e.preventDefault()
       contextLost = true
-      if (raf) {
-        cancelAnimationFrame(raf)
-        raf = 0
-      }
+      stopLoop()
       setWebglState('lost')
     }
 
@@ -1410,11 +1436,13 @@ export function Mpc3DScene({
 
     dom.addEventListener('webglcontextlost', onContextLost, false)
     dom.addEventListener('webglcontextrestored', onContextRestored, false)
+    document.addEventListener('visibilitychange', onVisibilityChange)
 
-    raf = requestAnimationFrame(tick)
+    startLoop()
 
     return () => {
-      cancelAnimationFrame(raf)
+      stopLoop()
+      document.removeEventListener('visibilitychange', onVisibilityChange)
       dom.removeEventListener('webglcontextlost', onContextLost, false)
       dom.removeEventListener('webglcontextrestored', onContextRestored, false)
       ro.disconnect()

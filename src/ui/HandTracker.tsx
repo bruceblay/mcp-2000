@@ -262,6 +262,7 @@ export function HandTracker({
         const loop = () => {
           if (cancelled) return
           raf = requestAnimationFrame(loop)
+          if (document.hidden) return
           const v = videoRef.current
           const c = canvasRef.current
           if (!v || !c || !landmarker || v.readyState < 2) return
