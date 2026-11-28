@@ -121,6 +121,7 @@ function App() {
   const tapDidLatchRef = useRef(false)
   const isTapHeldRef = useRef(false)
   const noteRepeatTimersRef = useRef<Map<string, number>>(new Map())
+  const mpc3DCallbacksRef = useRef<Mpc3DCallbacks | null>(null)
   const [isChatOpen, setIsChatOpen] = useState(false)
   const [currentBankId, setCurrentBankId] = useState<BankId>('A')
   const [bankStates, setBankStates] = useState<Record<BankId, BankState>>(() => createInitialBanksState())
@@ -318,6 +319,9 @@ const isLoopEditorActive = editorSource === 'loop' && Boolean(generatedLoop)
     try {
       window.localStorage.setItem('mcp2000:viewMode', viewMode)
     } catch {}
+    if (viewMode === '2d') {
+      setIsMpcPoweredOn(true)
+    }
   }, [viewMode])
 
   useEffect(() => {
@@ -2879,14 +2883,15 @@ const isLoopEditorActive = editorSource === 'loop' && Boolean(generatedLoop)
   }, [editorSource, isChromaticModeActive, selectedPad.id, workView, currentBankId])
 
   useEffect(() => {
-    if (!isChromaticModeActive || workView !== 'editor' || editorSource !== 'pad') {
+    if (viewMode !== '2d' || !isChromaticModeActive || workView !== 'editor' || editorSource !== 'pad') {
       return
     }
 
     const isTypingTarget = (target: EventTarget | null) => (
       target instanceof HTMLTextAreaElement ||
       target instanceof HTMLSelectElement ||
-      (target instanceof HTMLInputElement && target.type !== 'range')
+      (target instanceof HTMLInputElement && target.type !== 'range') ||
+      (target instanceof HTMLElement && target.isContentEditable)
     )
 
     const handleKeyDown = (event: KeyboardEvent) => {
@@ -2941,11 +2946,25 @@ const isLoopEditorActive = editorSource === 'loop' && Boolean(generatedLoop)
       window.removeEventListener('keydown', handleKeyDown)
       window.removeEventListener('keyup', handleKeyUp)
     }
-  }, [chromaticOctave, editorSource, isChromaticModeActive, playChromaticPadNote, selectedPad.id, workView])
+  }, [chromaticOctave, editorSource, isChromaticModeActive, playChromaticPadNote, selectedPad.id, viewMode, workView])
 
   useEffect(() => {
+    const isTypingTarget = (target: EventTarget | null) => (
+      target instanceof HTMLTextAreaElement ||
+      target instanceof HTMLSelectElement ||
+      (target instanceof HTMLInputElement && target.type !== 'range') ||
+      (target instanceof HTMLElement && target.isContentEditable)
+    )
+
+    const isInteractiveTarget = (target: EventTarget | null) => (
+      isTypingTarget(target) ||
+      target instanceof HTMLButtonElement ||
+      target instanceof HTMLAnchorElement ||
+      target instanceof HTMLInputElement
+    )
+
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (isChromaticModeActive && workView === 'editor' && editorSource === 'pad') {
+      if (viewMode === '2d' && isChromaticModeActive && workView === 'editor' && editorSource === 'pad') {
         return
       }
 
@@ -2953,49 +2972,74 @@ const isLoopEditorActive = editorSource === 'loop' && Boolean(generatedLoop)
         return
       }
 
+      if (viewMode === '3d' && event.code === 'Space') {
+        if (isInteractiveTarget(event.target)) {
+          return
+        }
+        event.preventDefault()
+        if (isMpcPoweredOn) {
+          mpc3DCallbacksRef.current?.onTogglePlay()
+        }
+        return
+      }
+
       const key = event.key.toUpperCase()
-      const matchedPad = currentBankPads.find((pad) => pad.keyTrigger === key)
+      const matchedPadIndex = currentBankPads.findIndex((pad) => pad.keyTrigger === key)
+      const matchedPad = matchedPadIndex >= 0 ? currentBankPads[matchedPadIndex] : null
 
       if (!matchedPad) {
         return
       }
 
-      const target = event.target
-      if (
-        target instanceof HTMLTextAreaElement ||
-        target instanceof HTMLSelectElement ||
-        (target instanceof HTMLInputElement && target.type !== 'range')
-      ) {
+      if (isTypingTarget(event.target)) {
         return
       }
 
       event.preventDefault()
-      triggerPadInBank(matchedPad.id, currentBankId)
+      if (viewMode === '3d') {
+        mpc3DCallbacksRef.current?.onTriggerPad(matchedPad.id, { velocity: 0.9, padIndex: matchedPadIndex })
+      } else {
+        triggerPadInBank(matchedPad.id, currentBankId)
+      }
     }
 
     const handleKeyUp = (event: KeyboardEvent) => {
-      if (isChromaticModeActive && workView === 'editor' && editorSource === 'pad') {
+      if (viewMode === '2d' && isChromaticModeActive && workView === 'editor' && editorSource === 'pad') {
         return
       }
 
       const key = event.key.toUpperCase()
-      const matchedPad = currentBankPads.find((pad) => pad.keyTrigger === key)
+      const matchedPadIndex = currentBankPads.findIndex((pad) => pad.keyTrigger === key)
+      const matchedPad = matchedPadIndex >= 0 ? currentBankPads[matchedPadIndex] : null
 
       if (!matchedPad) {
         return
       }
 
-      releasePadInBank(matchedPad.id, currentBankId)
+      if (viewMode === '3d') {
+        mpc3DCallbacksRef.current?.onReleasePad(matchedPad.id, { padIndex: matchedPadIndex })
+      } else {
+        releasePadInBank(matchedPad.id, currentBankId)
+      }
+    }
+
+    const handleBlur = () => {
+      if (noteRepeatTimersRef.current.size > 0) {
+        for (const id of noteRepeatTimersRef.current.values()) window.clearInterval(id)
+        noteRepeatTimersRef.current.clear()
+      }
     }
 
     window.addEventListener('keydown', handleKeyDown)
     window.addEventListener('keyup', handleKeyUp)
+    window.addEventListener('blur', handleBlur)
 
     return () => {
       window.removeEventListener('keydown', handleKeyDown)
       window.removeEventListener('keyup', handleKeyUp)
+      window.removeEventListener('blur', handleBlur)
     }
-  }, [currentBankId, currentBankPads, editorSource, isChromaticModeActive, playPadAudio, workView])
+  }, [currentBankId, currentBankPads, editorSource, isChromaticModeActive, isMpcPoweredOn, playPadAudio, viewMode, workView])
 
   const updateCurrentBank = (updater: (bank: BankState) => BankState) => {
     setBankStates((current) => ({
@@ -4850,9 +4894,42 @@ const isLoopEditorActive = editorSource === 'loop' && Boolean(generatedLoop)
     },
     onShowToast: showLcdToast,
   }
+  mpc3DCallbacksRef.current = mpc3DCallbacks
 
   return (
     <TooltipProvider>
+      {isDebugMode && audioDebug.length > 0 && (
+        <div style={{ position: 'fixed', bottom: 0, left: 0, right: 0, zIndex: 99999, background: 'rgba(0,0,0,0.85)', color: '#0f0', fontSize: '10px', fontFamily: 'monospace', padding: '6px 8px', maxHeight: '30vh', overflow: 'auto', pointerEvents: 'auto' }}>
+          <button type="button" onClick={() => { audioDebugRef.current = []; setAudioDebug([]) }} style={{ float: 'right', color: '#f00', background: 'none', border: 'none', fontSize: '10px', fontFamily: 'monospace' }}>clear</button>
+          {audioDebug.map((line, i) => <div key={i}>{line}</div>)}
+        </div>
+      )}
+      {isLoadingShare && (
+        <div className="share-loading-overlay">
+          <div className="share-loading-lcd">
+            <p className="share-loading-eyebrow">MCP 2000</p>
+            <p className="share-loading-label">Loading shared project…</p>
+          </div>
+        </div>
+      )}
+      {showOnboarding && (
+        <div className="onboarding-overlay" onClick={() => { localStorage.setItem('mcp2000:onboarded', '1'); setShowOnboarding(false) }}>
+          <div className="onboarding-lcd" onClick={(e) => e.stopPropagation()}>
+            <p className="onboarding-brand">MCP 2000</p>
+            <ul className="onboarding-steps">
+              <li><strong>Play pads</strong> with your keyboard, mouse, or MIDI controller</li>
+              <li><strong>Record a sequence</strong> by playing live or programming the step sequencer</li>
+              <li><strong>Generate sounds</strong> — describe a kit or loop and AI builds the samples</li>
+              <li><strong>Record your performance</strong> and export it as a WAV file</li>
+            </ul>
+            <p className="onboarding-hint">Need help? Open the <button type="button" className="onboarding-link" onClick={() => { localStorage.setItem('mcp2000:onboarded', '1'); setShowOnboarding(false); setIsChatOpen(true) }}>chat panel</button> anytime.</p>
+            <button type="button" className="onboarding-dismiss" onClick={() => { localStorage.setItem('mcp2000:onboarded', '1'); setShowOnboarding(false) }}>
+              Start Making Beats
+            </button>
+          </div>
+        </div>
+      )}
+
       <SideDrawer
         open={drawerOpen}
         onToggle={() => setDrawerOpen((c) => !c)}
@@ -4908,41 +4985,11 @@ const isLoopEditorActive = editorSource === 'loop' && Boolean(generatedLoop)
             propsOn={propsOn && !IS_PHONE}
             deskProps={deskProps}
             onUpdateProps={setDeskProps}
+            onFallbackTo2D={() => setViewMode('2d')}
           />
         </Suspense>
       ) : (
         <main className="app-shell">
-      {isDebugMode && audioDebug.length > 0 && (
-        <div style={{ position: 'fixed', bottom: 0, left: 0, right: 0, zIndex: 99999, background: 'rgba(0,0,0,0.85)', color: '#0f0', fontSize: '10px', fontFamily: 'monospace', padding: '6px 8px', maxHeight: '30vh', overflow: 'auto', pointerEvents: 'auto' }}>
-          <button type="button" onClick={() => { audioDebugRef.current = []; setAudioDebug([]) }} style={{ float: 'right', color: '#f00', background: 'none', border: 'none', fontSize: '10px', fontFamily: 'monospace' }}>clear</button>
-          {audioDebug.map((line, i) => <div key={i}>{line}</div>)}
-        </div>
-      )}
-      {isLoadingShare && (
-        <div className="share-loading-overlay">
-          <div className="share-loading-lcd">
-            <p className="share-loading-eyebrow">MCP 2000</p>
-            <p className="share-loading-label">Loading shared project…</p>
-          </div>
-        </div>
-      )}
-      {showOnboarding && (
-        <div className="onboarding-overlay" onClick={() => { localStorage.setItem('mcp2000:onboarded', '1'); setShowOnboarding(false) }}>
-          <div className="onboarding-lcd" onClick={(e) => e.stopPropagation()}>
-            <p className="onboarding-brand">MCP 2000</p>
-            <ul className="onboarding-steps">
-              <li><strong>Play pads</strong> with your keyboard, mouse, or MIDI controller</li>
-              <li><strong>Record a sequence</strong> by playing live or programming the step sequencer</li>
-              <li><strong>Generate sounds</strong> — describe a kit or loop and AI builds the samples</li>
-              <li><strong>Record your performance</strong> and export it as a WAV file</li>
-            </ul>
-            <p className="onboarding-hint">Need help? Open the <button type="button" className="onboarding-link" onClick={() => { localStorage.setItem('mcp2000:onboarded', '1'); setShowOnboarding(false); setIsChatOpen(true) }}>chat panel</button> anytime.</p>
-            <button type="button" className="onboarding-dismiss" onClick={() => { localStorage.setItem('mcp2000:onboarded', '1'); setShowOnboarding(false) }}>
-              Start Making Beats
-            </button>
-          </div>
-        </div>
-      )}
       <header className="work-area" aria-label="Sampler work area">
         <div className="work-area-toolbar">
           <div className="work-area-title">

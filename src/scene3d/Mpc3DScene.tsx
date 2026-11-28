@@ -148,6 +148,7 @@ export function Mpc3DScene({
   propsOn,
   deskProps,
   onUpdateProps,
+  onFallbackTo2D,
 }: {
   state: Mpc3DState
   callbacks: Mpc3DCallbacks
@@ -155,9 +156,12 @@ export function Mpc3DScene({
   propsOn: boolean
   deskProps: PlacedProp[]
   onUpdateProps: (updater: (cur: PlacedProp[]) => PlacedProp[]) => void
+  onFallbackTo2D?: () => void
 }) {
   const hostRef = useRef<HTMLDivElement>(null)
   const [preset, setPreset] = useState<CameraPreset>('desk')
+  const [webglState, setWebglState] = useState<'ok' | 'lost' | 'unavailable'>('ok')
+  const [contextKey, setContextKey] = useState(0)
 
   const stateRef = useRef(state)
   stateRef.current = state
@@ -182,6 +186,15 @@ export function Mpc3DScene({
     const initTheme = stateRef.current.theme
     const initSurface = scenePropsRef.current.surface
 
+    let renderer: THREE.WebGLRenderer
+    try {
+      renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' })
+    } catch {
+      setWebglState('unavailable')
+      return
+    }
+    setWebglState('ok')
+
     const scene = new THREE.Scene()
     const initBg = initSurface === 'wood' ? 0x26201a : sceneBgHex(initTheme)
     scene.background = new THREE.Color(initBg)
@@ -191,7 +204,6 @@ export function Mpc3DScene({
     const initPose = presetPose('desk', aspectRef.current)
     camera.position.copy(initPose.pos)
 
-    const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' })
     renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2))
     renderer.setSize(width, height)
     renderer.shadowMap.enabled = true
@@ -1290,9 +1302,14 @@ export function Mpc3DScene({
     }
 
     let raf = 0
+    let contextLost = false
     let lastTime = performance.now()
 
     const tick = (now: number) => {
+      if (contextLost) {
+        raf = 0
+        return
+      }
       raf = requestAnimationFrame(tick)
       const dt = Math.min(0.05, (now - lastTime) / 1000)
       lastTime = now
@@ -1319,10 +1336,31 @@ export function Mpc3DScene({
       renderer.render(scene, camera)
     }
 
+    const onContextLost = (e: Event) => {
+      e.preventDefault()
+      contextLost = true
+      if (raf) {
+        cancelAnimationFrame(raf)
+        raf = 0
+      }
+      setWebglState('lost')
+    }
+
+    const onContextRestored = () => {
+      contextLost = false
+      setWebglState('ok')
+      setContextKey((k) => k + 1)
+    }
+
+    dom.addEventListener('webglcontextlost', onContextLost, false)
+    dom.addEventListener('webglcontextrestored', onContextRestored, false)
+
     raf = requestAnimationFrame(tick)
 
     return () => {
       cancelAnimationFrame(raf)
+      dom.removeEventListener('webglcontextlost', onContextLost, false)
+      dom.removeEventListener('webglcontextrestored', onContextRestored, false)
       ro.disconnect()
       controls.removeEventListener('start', cancelGoal)
       controls.dispose()
@@ -1356,13 +1394,49 @@ export function Mpc3DScene({
       renderer.dispose()
       dom.remove()
     }
-  }, [])
+  }, [contextKey])
 
   const rootClass = `studio3d ${surface === 'wood' ? 'is-wood' : state.theme === 'blue' ? 'is-blue' : ''}`
 
   return (
     <div className={rootClass}>
       <div className="studio3d-canvas" ref={hostRef} />
+
+      {webglState !== 'ok' && (
+        <div className="studio3d-fallback" role="alert">
+          <div className="studio3d-fallback-card">
+            <p className="studio3d-fallback-title">
+              {webglState === 'unavailable' ? '3D view unavailable' : '3D graphics context interrupted'}
+            </p>
+            <p className="studio3d-fallback-body">
+              {webglState === 'unavailable'
+                ? 'WebGL could not be initialized in this browser or device.'
+                : 'The browser paused WebGL rendering. You can retry 3D or continue in 2D mode.'}
+            </p>
+            <div className="studio3d-fallback-actions">
+              <button
+                type="button"
+                className="studio3d-fallback-btn"
+                onClick={() => {
+                  setWebglState('ok')
+                  setContextKey((k) => k + 1)
+                }}
+              >
+                Retry 3D
+              </button>
+              {onFallbackTo2D && (
+                <button
+                  type="button"
+                  className="studio3d-fallback-btn primary"
+                  onClick={onFallbackTo2D}
+                >
+                  Switch to 2D
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
 
       <div className="cam-bar" role="group" aria-label="Camera angles">
         {PRESETS.map((p) => (
