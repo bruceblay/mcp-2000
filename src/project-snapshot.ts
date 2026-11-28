@@ -1,4 +1,4 @@
-import type { Pad } from './mock-kit'
+import { PAD_KEY_TRIGGER_BY_ID, type Pad } from './mock-kit'
 import type {
   BankId,
   BankState,
@@ -206,7 +206,7 @@ export type DeserializedProject = {
 const restorePad = (snap: SnapshotPad): Pad => ({
   id: snap.id,
   label: snap.label,
-  keyTrigger: snap.keyTrigger,
+  keyTrigger: PAD_KEY_TRIGGER_BY_ID[snap.id] ?? snap.keyTrigger,
   group: snap.group,
   sampleName: snap.sampleName,
   sampleFile: snap.sampleFile,

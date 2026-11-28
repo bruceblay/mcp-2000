@@ -335,7 +335,9 @@ export function SampleWaveform({
     }
 
     const beginDrag = (field: MarkerDragField, pointerId: number, target: HTMLElement) => {
-      target.setPointerCapture(pointerId)
+      try {
+        target.setPointerCapture(pointerId)
+      } catch {}
 
       const updateFromPointer = (clientX: number) => {
         const bounds = overlay.getBoundingClientRect()
@@ -364,7 +366,9 @@ export function SampleWaveform({
           return
         }
 
-        target.releasePointerCapture(pointerId)
+        try {
+          if (target.hasPointerCapture(pointerId)) target.releasePointerCapture(pointerId)
+        } catch {}
         target.removeEventListener('pointermove', handlePointerMove)
         target.removeEventListener('pointerup', stopDrag)
         target.removeEventListener('pointercancel', stopDrag)
@@ -404,7 +408,9 @@ export function SampleWaveform({
     }
 
     const beginResize = (regionId: string, edge: 'start' | 'end', pointerId: number, target: HTMLElement) => {
-      target.setPointerCapture(pointerId)
+      try {
+        target.setPointerCapture(pointerId)
+      } catch {}
 
       const updateFromPointer = (clientX: number) => {
         const bounds = overlay.getBoundingClientRect()
@@ -454,7 +460,9 @@ export function SampleWaveform({
           return
         }
 
-        target.releasePointerCapture(pointerId)
+        try {
+          if (target.hasPointerCapture(pointerId)) target.releasePointerCapture(pointerId)
+        } catch {}
         target.removeEventListener('pointermove', handlePointerMove)
         target.removeEventListener('pointerup', stopDrag)
         target.removeEventListener('pointercancel', stopDrag)

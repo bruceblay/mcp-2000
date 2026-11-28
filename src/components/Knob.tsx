@@ -44,7 +44,11 @@ export function Knob({ value, min, max, step, label, compact, bipolar, formatVal
 
   const handlePointerDown = (e: React.PointerEvent) => {
     e.preventDefault()
-    ;(e.target as HTMLElement).setPointerCapture(e.pointerId)
+    try {
+      ;(e.target as HTMLElement).setPointerCapture(e.pointerId)
+    } catch {
+      /* synthetic pointer (e.g. hand tracking) */
+    }
     dragRef.current = { startY: e.clientY, startValue: value }
   }
 

@@ -1,6 +1,6 @@
 import { lazy, startTransition, Suspense, useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from 'react'
 import { ChevronDown, ChevronLeft, ChevronRight, Circle, Disc, Download, Metronome, Piano, Play, Square } from 'lucide-react'
-import { type Pad } from './mock-kit'
+import { getMpcOrderedPads, type Pad } from './mock-kit'
 import { SampleWaveform } from './components/sample-waveform'
 import { ScrollPicker } from './components/ScrollPicker'
 import { getEffectDefaults, getEffectsList, supportedEffectIds } from './effects'
@@ -42,6 +42,25 @@ import { createGlobalEffectRouting } from './effects-routing'
 import { type DeserializedProject } from './project-snapshot'
 import { useShare } from './use-share'
 const ChatPanel = lazy(() => import('./components/ChatPanel').then(m => ({ default: m.ChatPanel })))
+const Mpc3DScene = lazy(() => import('./scene3d/Mpc3DScene').then(m => ({ default: m.Mpc3DScene })))
+const HandTracker = lazy(() => import('./ui/HandTracker').then(m => ({ default: m.HandTracker })))
+import type { Mpc3DCallbacks, Mpc3DState, NoteRepeatRate, SliderAssignMode } from './scene3d/types'
+import {
+  createInitialProps,
+  makeCoasterUnderTea,
+  readPropsEnabled,
+  readSavedProps,
+  saveProps,
+  savePropsEnabled,
+  scatterProps,
+  spawnProp,
+  type PlacedProp,
+  type PropId,
+} from './ui/deskProps'
+import type { HandStyle } from './ui/handRender'
+import type { HandStatus } from './ui/HandTracker'
+import { IS_PHONE } from './ui/phone'
+import { readHandStyle, saveHandStyle, SideDrawer, type SurfaceMode } from './ui/SideDrawer'
 import { EffectsWorkspace } from './components/EffectsWorkspace'
 import { MixerWorkspace } from './components/MixerWorkspace'
 import { SequenceWorkspace } from './components/SequenceWorkspace'
@@ -58,6 +77,50 @@ const playbackModeLabels = {
 
 function App() {
   const [isDarkMode, setIsDarkMode] = useState(false)
+  const [viewMode, setViewMode] = useState<'2d' | '3d'>(() => {
+    if (typeof window === 'undefined') return '2d'
+    if (new URLSearchParams(window.location.search).has('3d')) return '3d'
+    try {
+      return window.localStorage.getItem('mcp2000:viewMode') === '3d' ? '3d' : '2d'
+    } catch {
+      return '2d'
+    }
+  })
+  const [drawerOpen, setDrawerOpen] = useState(false)
+  const [surface, setSurface] = useState<SurfaceMode>(() => {
+    try {
+      return window.localStorage.getItem('mcp2000:surface') === 'studio' ? 'studio' : 'wood'
+    } catch {
+      return 'wood'
+    }
+  })
+  const [handTrack, setHandTrack] = useState(false)
+  const [handMounted, setHandMounted] = useState(false)
+  const [handStyle, setHandStyle] = useState<HandStyle>(() => readHandStyle())
+  const [handStatus, setHandStatus] = useState<HandStatus>({ state: 'off', hands: 0 })
+  const [propsOn, setPropsOn] = useState<boolean>(() => readPropsEnabled())
+  const [deskProps, setDeskProps] = useState<PlacedProp[]>(() => readSavedProps() ?? createInitialProps())
+  // 3D MPC2000XL authentic hardware states (Pass 1 & Pass 3)
+  const [isMpcPoweredOn, setIsMpcPoweredOn] = useState(true)
+  const [bootSplashUntil, setBootSplashUntil] = useState(0)
+  const [sliderAssign, setSliderAssign] = useState<SliderAssignMode>('tune')
+  const [is16LevelsOn, setIs16LevelsOn] = useState(false)
+  const [sixteenLevelsPadId, setSixteenLevelsPadId] = useState<string | null>(null)
+  const [isFullLevelOn, setIsFullLevelOn] = useState(true)
+  const [noteRepeatRate, setNoteRepeatRate] = useState<NoteRepeatRate>('1/16')
+  const [isNoteRepeatLatched, setIsNoteRepeatLatched] = useState(false)
+  const [isEraseArmed, setIsEraseArmed] = useState(false)
+  const [isShiftHeld, setIsShiftHeld] = useState(false)
+  const [locateStep, setLocateStep] = useState(0)
+  const [lcdToast, setLcdToast] = useState<string | null>(null)
+  const [canUndoSequence, setCanUndoSequence] = useState(false)
+  const lcdToastTimerRef = useRef<number | null>(null)
+  const sequenceUndoRef = useRef<{ bankId: BankId; seqIndex: number; sequence: Sequence } | null>(null)
+  const tapTimesRef = useRef<number[]>([])
+  const tapHoldTimerRef = useRef<number | null>(null)
+  const tapDidLatchRef = useRef(false)
+  const isTapHeldRef = useRef(false)
+  const noteRepeatTimersRef = useRef<Map<string, number>>(new Map())
   const [isChatOpen, setIsChatOpen] = useState(false)
   const [currentBankId, setCurrentBankId] = useState<BankId>('A')
   const [bankStates, setBankStates] = useState<Record<BankId, BankState>>(() => createInitialBanksState())
@@ -67,7 +130,7 @@ function App() {
   const [masterOutputGain, setMasterOutputGain] = useState(0.9)
   const [activePadIds, setActivePadIds] = useState<string[]>([])
   const [engineStatus, setEngineStatus] = useState<EngineStatus>('idle')
-  const [, setLoadedPadCount] = useState(0)
+  const [loadedPadCount, setLoadedPadCount] = useState(0)
   const [promptText, setPromptText] = useState('')
   const [generationStatus, setGenerationStatus] = useState<GenerationStatus>('idle')
   const [generationMode, setGenerationMode] = useState<GenerationMode>('kit')
@@ -252,6 +315,60 @@ const isLoopEditorActive = editorSource === 'loop' && Boolean(generatedLoop)
   }, [isDarkMode])
 
   useEffect(() => {
+    try {
+      window.localStorage.setItem('mcp2000:viewMode', viewMode)
+    } catch {}
+  }, [viewMode])
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem('mcp2000:surface', surface)
+    } catch {}
+  }, [surface])
+
+  useEffect(() => {
+    saveHandStyle(handStyle)
+  }, [handStyle])
+
+  useEffect(() => {
+    savePropsEnabled(propsOn)
+  }, [propsOn])
+
+  useEffect(() => {
+    saveProps(deskProps)
+  }, [deskProps])
+
+  const handleToggleProp = useCallback((id: PropId) => {
+    setDeskProps((cur) => {
+      if (cur.some((p) => p.id === id)) {
+        return cur.filter((p) => p.id !== id)
+      }
+      if (id === 'coaster') {
+        const tea = cur.find((p) => p.id === 'tea')
+        if (tea) {
+          const idx = cur.indexOf(tea)
+          const next = cur.slice()
+          next.splice(idx, 0, makeCoasterUnderTea(tea))
+          return next
+        }
+      }
+      return [...cur, spawnProp(id, cur)]
+    })
+  }, [])
+
+  const handleScatterProps = useCallback(() => {
+    setDeskProps((cur) => scatterProps(cur))
+  }, [])
+
+  const handleClearProps = useCallback(() => {
+    setDeskProps([])
+  }, [])
+
+  const handleHandStatus = useCallback((status: HandStatus) => {
+    setHandStatus(status)
+  }, [])
+
+  useEffect(() => {
     fetch('/api/elevenlabs-status')
       .then((r) => r.json())
       .then((data: { available: boolean }) => setGenerationAvailable(data.available))
@@ -336,9 +453,18 @@ const isLoopEditorActive = editorSource === 'loop' && Boolean(generatedLoop)
 
   useEffect(() => {
     if (masterGainRef.current) {
-      masterGainRef.current.gain.value = masterOutputGain
+      masterGainRef.current.gain.value = isMpcPoweredOn ? masterOutputGain : 0
     }
-  }, [masterOutputGain])
+  }, [masterOutputGain, isMpcPoweredOn])
+
+  useEffect(() => {
+    return () => {
+      if (lcdToastTimerRef.current !== null) window.clearTimeout(lcdToastTimerRef.current)
+      if (tapHoldTimerRef.current !== null) window.clearTimeout(tapHoldTimerRef.current)
+      for (const id of noteRepeatTimersRef.current.values()) window.clearInterval(id)
+      noteRepeatTimersRef.current.clear()
+    }
+  }, [])
 
   useEffect(() => {
     currentBankIdRef.current = currentBankId
@@ -548,10 +674,12 @@ const isLoopEditorActive = editorSource === 'loop' && Boolean(generatedLoop)
     }
     document.addEventListener('touchstart', unlockAudio)
     document.addEventListener('touchend', unlockAudio)
+    document.addEventListener('pointerdown', unlockAudio)
     document.addEventListener('click', unlockAudio)
     return () => {
       document.removeEventListener('touchstart', unlockAudio)
       document.removeEventListener('touchend', unlockAudio)
+      document.removeEventListener('pointerdown', unlockAudio)
       document.removeEventListener('click', unlockAudio)
     }
   }, [])
@@ -2157,13 +2285,14 @@ const isLoopEditorActive = editorSource === 'loop' && Boolean(generatedLoop)
     return reversedBufferMapRef.current.get(pad.sampleUrl)
   }
 
-  const playPadAudio = useEffectEvent(async (padId: string, options?: { when?: number; fromSequence?: boolean; bankId?: BankId; sequenceSemitoneOffset?: number; sequenceGateDuration?: number }) => {
+  const playPadAudio = useEffectEvent(async (padId: string, options?: { when?: number; fromSequence?: boolean; bankId?: BankId; sequenceSemitoneOffset?: number; sequenceGateDuration?: number; gainMultiplier?: number }) => {
     pushDebug('playPad: ' + padId)
     const context = audioContextRef.current
     const scheduledWhen = options?.when
     const fromSequence = options?.fromSequence ?? false
     const targetBankId = options?.bankId ?? currentBankIdRef.current
     const sequenceSemitoneOffset = options?.sequenceSemitoneOffset ?? 0
+    const gainMultiplier = options?.gainMultiplier ?? 1
     const targetBankState = bankStatesRef.current[targetBankId]
     const currentPad = targetBankState?.pads.find((pad) => pad.id === padId)
     const playbackSettings = targetBankState?.playbackSettings[padId]
@@ -2207,7 +2336,7 @@ const isLoopEditorActive = editorSource === 'loop' && Boolean(generatedLoop)
     source.buffer = sampleBuffer
     source.playbackRate.value = playbackRate
     source.loop = isLoopingMode
-    gainNode.gain.value = playbackSettings.gain
+    gainNode.gain.value = playbackSettings.gain * gainMultiplier
     if (pannerNode) {
       pannerNode.pan.value = playbackSettings.pan
     }
@@ -2343,12 +2472,13 @@ const isLoopEditorActive = editorSource === 'loop' && Boolean(generatedLoop)
   const playChromaticPadNote = useEffectEvent(async (
     padId: string,
     relativeSemitone: number,
-    options?: { bankId?: BankId; noteId?: string },
+    options?: { bankId?: BankId; noteId?: string; gainMultiplier?: number },
   ) => {
     await ensureAudioEngine()
 
     const context = audioContextRef.current
     const targetBankId = options?.bankId ?? currentBankIdRef.current
+    const gainMultiplier = options?.gainMultiplier ?? 1
     const targetBankState = bankStatesRef.current[targetBankId]
     const currentPad = targetBankState?.pads.find((pad) => pad.id === padId)
     const playbackSettings = targetBankState?.playbackSettings[padId]
@@ -2383,7 +2513,7 @@ const isLoopEditorActive = editorSource === 'loop' && Boolean(generatedLoop)
     source.buffer = sampleBuffer
     source.playbackRate.value = playbackRate
     source.loop = isLoopingMode
-    gainNode.gain.value = playbackSettings.gain
+    gainNode.gain.value = playbackSettings.gain * gainMultiplier
 
     if (pannerNode) {
       pannerNode.pan.value = playbackSettings.pan
@@ -4263,9 +4393,525 @@ const isLoopEditorActive = editorSource === 'loop' && Boolean(generatedLoop)
             ? 'Effects'
             : 'Workspace'
 
+  const selectedPadPeaks = useMemo(() => {
+    void loadedPadCount
+    const buf = bufferMapRef.current.get(selectedPad.sampleUrl)
+    if (!buf || buf.length === 0) return null
+    const bars = 88
+    const peaks = new Float32Array(bars)
+    const ch = buf.getChannelData(0)
+    const blockSize = Math.max(1, Math.floor(ch.length / bars))
+    let maxPeak = 0.001
+    for (let i = 0; i < bars; i++) {
+      const start = i * blockSize
+      const end = Math.min(ch.length, start + blockSize)
+      let p = 0
+      const step = Math.max(1, Math.floor((end - start) / 64))
+      for (let j = start; j < end; j += step) {
+        const v = Math.abs(ch[j])
+        if (v > p) p = v
+      }
+      peaks[i] = p
+      if (p > maxPeak) maxPeak = p
+    }
+    for (let i = 0; i < bars; i++) {
+      peaks[i] = peaks[i] / maxPeak
+    }
+    return peaks
+  }, [selectedPad.sampleUrl, loadedPadCount])
+
+  const showLcdToast = useCallback((msg: string) => {
+    setLcdToast(msg)
+    if (lcdToastTimerRef.current !== null) window.clearTimeout(lcdToastTimerRef.current)
+    lcdToastTimerRef.current = window.setTimeout(() => {
+      lcdToastTimerRef.current = null
+      setLcdToast(null)
+    }, 1700)
+  }, [])
+
+  const snapshotSequenceForUndo = useCallback((bankId: BankId = currentBankIdRef.current) => {
+    const bank = bankStatesRef.current[bankId]
+    if (!bank) return
+    const seq = getActiveSequence(bank)
+    sequenceUndoRef.current = {
+      bankId,
+      seqIndex: bank.activeSequenceIndex,
+      sequence: {
+        ...seq,
+        stepPattern: Object.fromEntries(Object.entries(seq.stepPattern).map(([k, v]) => [k, [...v]])),
+        stepSemitoneOffsets: Object.fromEntries(Object.entries(seq.stepSemitoneOffsets).map(([k, v]) => [k, [...v]])),
+        sequenceMuted: { ...seq.sequenceMuted },
+      },
+    }
+    setCanUndoSequence(true)
+  }, [])
+
+  const undoSequence = useCallback(() => {
+    const snap = sequenceUndoRef.current
+    if (!snap) {
+      showLcdToast('NOTHING TO UNDO')
+      return
+    }
+    const bank = bankStatesRef.current[snap.bankId]
+    if (!bank) return
+    const currentSeq = bank.sequences[snap.seqIndex] ?? getActiveSequence(bank)
+    const redoSnapshot: Sequence = {
+      ...currentSeq,
+      stepPattern: Object.fromEntries(Object.entries(currentSeq.stepPattern).map(([k, v]) => [k, [...v]])),
+      stepSemitoneOffsets: Object.fromEntries(Object.entries(currentSeq.stepSemitoneOffsets).map(([k, v]) => [k, [...v]])),
+      sequenceMuted: { ...currentSeq.sequenceMuted },
+    }
+    setBankStates((prev) => {
+      const targetBank = prev[snap.bankId]
+      if (!targetBank) return prev
+      const nextSequences = [...targetBank.sequences]
+      nextSequences[snap.seqIndex] = snap.sequence
+      return {
+        ...prev,
+        [snap.bankId]: {
+          ...targetBank,
+          activeSequenceIndex: snap.seqIndex,
+          sequences: nextSequences,
+        },
+      }
+    })
+    // Authentic MPC2000XL toggle: pressing UNDO SEQ again restores (Redoes)
+    sequenceUndoRef.current = { bankId: snap.bankId, seqIndex: snap.seqIndex, sequence: redoSnapshot }
+    showLcdToast('UNDO SEQ')
+  }, [showLcdToast])
+
+  const erasePadFromSequence = useCallback((padId: string) => {
+    snapshotSequenceForUndo()
+    updateCurrentBank((bank) => {
+      const seq = getActiveSequence(bank)
+      const clearedSteps = Array.from({ length: seq.sequenceLength }, () => false)
+      const clearedOffsets = Array.from({ length: seq.sequenceLength }, () => 0)
+      const updatedSeq: Sequence = {
+        ...seq,
+        stepPattern: { ...seq.stepPattern, [padId]: clearedSteps },
+        stepSemitoneOffsets: { ...seq.stepSemitoneOffsets, [padId]: clearedOffsets },
+      }
+      const updatedSequences = [...bank.sequences]
+      updatedSequences[bank.activeSequenceIndex] = updatedSeq
+      return { ...bank, sequences: updatedSequences }
+    })
+    const padNum = padId.replace('pad-', '').padStart(2, '0')
+    showLcdToast(`ERASED PAD ${padNum}`)
+  }, [snapshotSequenceForUndo, showLcdToast])
+
+  const getNoteRepeatMs = (bpm: number, rate: NoteRepeatRate): number => {
+    const beatMs = (60 / Math.max(40, bpm)) * 1000
+    if (rate === '1/8') return beatMs / 2
+    if (rate === '1/16T') return beatMs / 6
+    if (rate === '1/32') return beatMs / 8
+    return beatMs / 4 // 1/16 default
+  }
+
+  const mpc3DState: Mpc3DState = {
+    theme: isDarkMode ? 'blue' : 'beige',
+    currentBankId,
+    pads: currentBankPads,
+    selectedPad,
+    selectedPadSettings,
+    activePadIds,
+    sequenceTempo,
+    isSequencePlaying,
+    isRecordArmed,
+    isMetronomeEnabled,
+    isPerformanceRecording,
+    sequencePlayheadStep,
+    currentSequenceLength,
+    currentStepPattern,
+    activeSequenceIndex: currentBankState.activeSequenceIndex,
+    sequenceCount: currentBankState.sequences.length,
+    canUndoSequence,
+    masterOutputGain,
+    bankMixerGains,
+    bankMixerMuted,
+    bankMixerSoloed,
+    bankEffects,
+    masterEffect,
+    workView,
+    isChromaticModeActive,
+    editorPlayheadFraction,
+    selectedPadPeaks,
+    isPoweredOn: isMpcPoweredOn,
+    bootSplashUntil,
+    sliderAssign,
+    is16LevelsOn,
+    sixteenLevelsPadId,
+    isFullLevelOn,
+    noteRepeatRate,
+    isNoteRepeatLatched,
+    isEraseArmed,
+    isShiftHeld,
+    locateStep,
+    lcdToast,
+  }
+
+  const fire3DPadHit = (padId: string, options?: { velocity?: number; padIndex?: number }) => {
+    const bankId = currentBankIdRef.current
+    const gainMultiplier = isFullLevelOn ? 1 : (options?.velocity ?? 1)
+    if (is16LevelsOn) {
+      const targetPadId = sixteenLevelsPadId ?? selectedPad.id
+      const padIdx = options?.padIndex ?? Math.max(0, Number(padId.replace('pad-', '')) - 1)
+      const relativeSemitone = padIdx - 7 // Pad 1 = -7 st ... Pad 8 = 0 st ... Pad 16 = +8 st
+      getAudioContext()
+      setActivePadIds((current) => (current.includes(padId) ? current : current.concat(padId)))
+      if (isRecordArmed && isSequencePlaying) {
+        snapshotSequenceForUndo(bankId)
+        recordPadPressToSequence(targetPadId, bankId, relativeSemitone)
+      }
+      void playChromaticPadNote(targetPadId, relativeSemitone, {
+        bankId,
+        noteId: `mpc16:${bankId}:${padId}`,
+        gainMultiplier,
+      })
+      return
+    }
+    getAudioContext()
+    setBankStates((current) => ({
+      ...current,
+      [bankId]: {
+        ...current[bankId],
+        selectedPadId: padId,
+      },
+    }))
+    setActivePadIds((current) => (current.includes(padId) ? current : current.concat(padId)))
+    if (isRecordArmed && isSequencePlaying) {
+      snapshotSequenceForUndo(bankId)
+      recordPadPressToSequence(padId, bankId)
+    }
+    void playPadAudio(padId, { bankId, gainMultiplier })
+  }
+
+  const mpc3DCallbacks: Mpc3DCallbacks = {
+    onTriggerPad: (padId, options) => {
+      if (!isMpcPoweredOn) return
+      // ERASE + PAD: erase just this pad's notes from the current sequence
+      if (isEraseArmed) {
+        setIsEraseArmed(false)
+        erasePadFromSequence(padId)
+        return
+      }
+      // SHIFT + PAD: silently select pad without triggering sound
+      if (isShiftHeld) {
+        setIsShiftHeld(false)
+        updateCurrentBank((bank) => ({ ...bank, selectedPadId: padId }))
+        const padNum = padId.replace('pad-', '').padStart(2, '0')
+        showLcdToast(`SELECTED PAD ${padNum}`)
+        return
+      }
+
+      fire3DPadHit(padId, options)
+
+      // Real NOTE REPEAT: while TAP TEMPO/NOTE REPEAT is held or latched ON, retrigger cleanly on the grid!
+      const repeatActive = (isTapHeldRef.current || isNoteRepeatLatched) && noteRepeatRate !== 'off'
+      if (repeatActive) {
+        const prevTimer = noteRepeatTimersRef.current.get(padId)
+        if (prevTimer !== undefined) window.clearInterval(prevTimer)
+        const intervalMs = getNoteRepeatMs(sequenceTempoRef.current, noteRepeatRate)
+        const timerId = window.setInterval(() => {
+          fire3DPadHit(padId, options)
+        }, intervalMs)
+        noteRepeatTimersRef.current.set(padId, timerId)
+      }
+    },
+    onReleasePad: (padId) => {
+      const timer = noteRepeatTimersRef.current.get(padId)
+      if (timer !== undefined) {
+        window.clearInterval(timer)
+        noteRepeatTimersRef.current.delete(padId)
+      }
+      if (is16LevelsOn) {
+        releaseChromaticNote(`mpc16:${currentBankIdRef.current}:${padId}`)
+        setActivePadIds((current) => current.filter((id) => id !== padId))
+        return
+      }
+      releasePad(padId)
+    },
+    onSelectPad: (padId) => updateCurrentBank((bank) => ({ ...bank, selectedPadId: padId })),
+    onSwitchBank: (bankId) => {
+      switchBank(bankId)
+      if (is16LevelsOn) setSixteenLevelsPadId(bankStatesRef.current[bankId]?.selectedPadId ?? 'pad-1')
+    },
+    onTogglePlay: () => { void toggleSequencePlayback() },
+    onPlayStart: () => {
+      if (isSequencePlaying) {
+        stopSequencer()
+      }
+      void toggleSequencePlayback()
+    },
+    onStop: () => {
+      for (const id of noteRepeatTimersRef.current.values()) window.clearInterval(id)
+      noteRepeatTimersRef.current.clear()
+      setIsEraseArmed(false)
+      stopTransport()
+    },
+    onToggleRecordArm: () => setIsRecordArmed((current) => !current),
+    onTogglePerformanceRecording: togglePerformanceRecording,
+    onToggleMetronome: () => {
+      const nextEnabled = !isMetronomeEnabled
+      if (nextEnabled) {
+        const context = getAudioContext()
+        if (context.state === 'suspended' || (context.state as string) === 'interrupted') {
+          void context.resume()
+        }
+      } else {
+        clearMetronomeSources()
+      }
+      setIsMetronomeEnabled(nextEnabled)
+      showLcdToast(nextEnabled ? 'METRONOME ON' : 'METRONOME OFF')
+    },
+    onChangeTempo: setSequenceTempo,
+    onChangeMasterGain: setMasterOutputGain,
+    onChangePadGain: updatePadGain,
+    onChangePadPan: updatePadPan,
+    onChangePadStartTrim: (padId, startFraction) => {
+      updateTrim(padId, 'startFraction', startFraction * 100)
+    },
+    onChangeSemitone: updateSemitoneOffset,
+    onTogglePadReverse: togglePadReverse,
+    onCyclePlaybackMode: (padId) => {
+      const modes: PlaybackMode[] = ['one-shot', 'gate-loop', 'gate', 'loop']
+      const cur = currentBankState.playbackSettings[padId]?.playbackMode ?? 'one-shot'
+      const next = modes[(modes.indexOf(cur) + 1) % modes.length]
+      updatePlaybackMode(padId, next)
+      showLcdToast(`MODE: ${next.toUpperCase()}`)
+    },
+    onToggleChromaticMode: () => setIsChromaticModeActive((current) => !current),
+    onSetWorkView: (view) => setWorkView(view),
+    onToggleStep: (padId, stepIndex) => {
+      snapshotSequenceForUndo()
+      toggleSequenceStep(padId, stepIndex)
+    },
+    onClearSequence: () => {
+      snapshotSequenceForUndo()
+      setIsEraseArmed(false)
+      setIsShiftHeld(false)
+      clearSequence()
+      showLcdToast('CLEARED SEQUENCE')
+    },
+    onErasePadSequence: erasePadFromSequence,
+    onUndoSequence: undoSequence,
+    onNextSequence: (forceNew) => {
+      setIsShiftHeld(false)
+      const bank = bankStatesRef.current[currentBankIdRef.current]
+      if (!bank) return
+      if (forceNew || bank.sequences.length < 2) {
+        if (bank.sequences.length < 8) {
+          const nextIdx = bank.sequences.length
+          addSequence()
+          setBankStates((prev) => ({
+            ...prev,
+            [currentBankIdRef.current]: {
+              ...prev[currentBankIdRef.current],
+              activeSequenceIndex: nextIdx,
+            },
+          }))
+          showLcdToast(`NEW SEQ ${String(nextIdx + 1).padStart(2, '0')}`)
+          return
+        }
+      }
+      const nextIdx = (bank.activeSequenceIndex + 1) % bank.sequences.length
+      switchSequence(nextIdx)
+      showLcdToast(`SEQ ${String(nextIdx + 1).padStart(2, '0')} / ${String(bank.sequences.length).padStart(2, '0')}`)
+    },
+    onCycleSequenceLength: () => {
+      const lengths = [8, 16, 32]
+      const nextLen = lengths[(lengths.indexOf(currentSequenceLength) + 1) % lengths.length]
+      snapshotSequenceForUndo()
+      updateSequenceLength(nextLen)
+      showLcdToast(`SEQ LENGTH: ${nextLen} STEPS`)
+    },
+    onLocateStart: () => {
+      setLocateStep(0)
+      if (isSequencePlaying) {
+        sequenceStepIndexRef.current = 0
+        setSequencePlayheadStep(0)
+      }
+      showLcdToast('LOCATE: BAR START (STEP 1)')
+    },
+    onToggleBankMute: toggleBankMute,
+    onToggleBankEffect: (bankId) => {
+      handleSlotToggleEnabled(bankId)
+      const cur = bankEffects[bankId]
+      showLcdToast(`BANK ${bankId} FX ${cur.enabled ? 'OFF' : 'ON'}`)
+    },
+    onExportKit: () => {
+      showLcdToast(`DISK: SAVING BANK ${currentBankId} KIT...`)
+      void exportKit()
+    },
+    onTogglePower: () => {
+      setIsMpcPoweredOn((prev) => {
+        const next = !prev
+        if (!next) {
+          for (const id of noteRepeatTimersRef.current.values()) window.clearInterval(id)
+          noteRepeatTimersRef.current.clear()
+          stopTransport()
+          stopAllChromaticNotes()
+          setIsEraseArmed(false)
+          setIsNoteRepeatLatched(false)
+          setIsShiftHeld(false)
+        } else {
+          setBootSplashUntil(performance.now() + 1300)
+        }
+        return next
+      })
+    },
+    onCycleSliderAssign: () => {
+      const order: SliderAssignMode[] = ['tune', 'level', 'pan', 'start']
+      const next = order[(order.indexOf(sliderAssign) + 1) % order.length]
+      setSliderAssign(next)
+      const labels: Record<SliderAssignMode, string> = {
+        tune: 'SLIDER -> TUNE (PITCH)',
+        level: 'SLIDER -> LEVEL (GAIN)',
+        pan: 'SLIDER -> PAN (L / R)',
+        start: 'SLIDER -> SAMPLE START',
+      }
+      showLcdToast(labels[next])
+    },
+    onToggle16Levels: () => {
+      setIs16LevelsOn((prev) => {
+        const next = !prev
+        if (next) {
+          setSixteenLevelsPadId(selectedPad.id)
+          showLcdToast(`16 LEVELS: ${selectedPad.label.toUpperCase()} (TUNE)`)
+        } else {
+          setSixteenLevelsPadId(null)
+          showLcdToast('16 LEVELS OFF')
+        }
+        return next
+      })
+    },
+    onToggleFullLevel: () => {
+      setIsFullLevelOn((prev) => {
+        const next = !prev
+        showLcdToast(next ? 'FULL LEVEL ON (127)' : 'FULL LEVEL OFF (VELOCITY)')
+        return next
+      })
+    },
+    onTapTempoDown: () => {
+      isTapHeldRef.current = true
+      tapDidLatchRef.current = false
+      if (tapHoldTimerRef.current !== null) window.clearTimeout(tapHoldTimerRef.current)
+      // Holding TAP TEMPO / NOTE REPEAT >= 380ms latches Note Repeat ON/OFF (great for 1-hand mouse hi-hat rolls!)
+      tapHoldTimerRef.current = window.setTimeout(() => {
+        tapHoldTimerRef.current = null
+        tapDidLatchRef.current = true
+        setIsNoteRepeatLatched((prev) => {
+          const next = !prev
+          showLcdToast(next ? `NOTE REPEAT ON (${noteRepeatRate})` : 'NOTE REPEAT OFF')
+          return next
+        })
+      }, 380)
+    },
+    onTapTempoUp: () => {
+      isTapHeldRef.current = false
+      if (tapHoldTimerRef.current !== null) {
+        window.clearTimeout(tapHoldTimerRef.current)
+        tapHoldTimerRef.current = null
+      }
+      if (tapDidLatchRef.current) return
+      const now = performance.now()
+      const recent = tapTimesRef.current.filter((t) => now - t < 2200)
+      recent.push(now)
+      if (recent.length > 5) recent.shift()
+      tapTimesRef.current = recent
+      if (recent.length >= 2) {
+        let sum = 0
+        for (let i = 1; i < recent.length; i++) sum += recent[i] - recent[i - 1]
+        const avgMs = sum / (recent.length - 1)
+        const bpm = Math.round(clamp(60000 / avgMs, 40, 220))
+        setSequenceTempo(bpm)
+        showLcdToast(`TAP TEMPO: ${bpm} BPM`)
+      } else {
+        showLcdToast('TAP AGAIN FOR BPM (HOLD=RPT)')
+      }
+    },
+    onCycleNoteRepeatRate: () => {
+      setIsShiftHeld(false)
+      const rates: NoteRepeatRate[] = ['1/8', '1/16', '1/16T', '1/32']
+      const next = rates[(rates.indexOf(noteRepeatRate) + 1) % rates.length]
+      setNoteRepeatRate(next)
+      setIsNoteRepeatLatched(true)
+      showLcdToast(`NOTE REPEAT: ${next}`)
+    },
+    onToggleEraseArmed: () => {
+      setIsEraseArmed((prev) => !prev)
+    },
+    onSetShiftHeld: (held) => {
+      setIsShiftHeld(held)
+      if (held) showLcdToast('SHIFT: PAD=SEL · TAP=RPT · ERASE=ALL')
+    },
+    onStepLocate: (delta) => {
+      const len = Math.max(1, Math.min(16, currentSequenceLength))
+      setLocateStep((prev) => (prev + delta + len) % len)
+    },
+    onShowToast: showLcdToast,
+  }
+
   return (
     <TooltipProvider>
-    <main className="app-shell">
+      <SideDrawer
+        open={drawerOpen}
+        onToggle={() => setDrawerOpen((c) => !c)}
+        onClose={() => setDrawerOpen(false)}
+        viewMode={viewMode}
+        onViewMode={(v) => setViewMode(v)}
+        isBlueTheme={isDarkMode}
+        onBlueTheme={(blue) => setIsDarkMode(blue)}
+        surface={surface}
+        onSurface={setSurface}
+        handTrack={handTrack}
+        onHandTrack={(on) => {
+          if (on) setHandMounted(true)
+          setHandTrack(on)
+          if (!on) setHandStatus({ state: 'off', hands: 0 })
+        }}
+        handStyle={handStyle}
+        onHandStyle={setHandStyle}
+        handStatus={handStatus}
+        propsOn={propsOn}
+        onPropsOn={setPropsOn}
+        deskProps={deskProps}
+        onToggleProp={handleToggleProp}
+        onScatterProps={handleScatterProps}
+        onClearProps={handleClearProps}
+        midiSupported={midiSupported}
+        midiConnected={isMidiEnabled}
+        midiInputCount={availableMidiInputs.length}
+        onEnableMidi={() => { void enableMidiInput() }}
+        shareStatus={shareStatus}
+        onShare={shareStatus === 'done' ? dismissShare : startShare}
+        onOpenAssistant={() => setIsChatOpen(true)}
+      />
+
+      {handMounted && !IS_PHONE && (
+        <Suspense fallback={null}>
+          <HandTracker enabled={handTrack} style={handStyle} onStatus={handleHandStatus} />
+        </Suspense>
+      )}
+
+      {viewMode === '3d' ? (
+        <Suspense
+          fallback={
+            <div className={surface === 'wood' ? 'studio3d studio3d-loading is-wood' : isDarkMode ? 'studio3d studio3d-loading is-blue' : 'studio3d studio3d-loading'}>
+              <span>Loading 3D MPC2000XL…</span>
+            </div>
+          }
+        >
+          <Mpc3DScene
+            state={mpc3DState}
+            callbacks={mpc3DCallbacks}
+            surface={surface}
+            propsOn={propsOn && !IS_PHONE}
+            deskProps={deskProps}
+            onUpdateProps={setDeskProps}
+          />
+        </Suspense>
+      ) : (
+        <main className="app-shell">
       {isDebugMode && audioDebug.length > 0 && (
         <div style={{ position: 'fixed', bottom: 0, left: 0, right: 0, zIndex: 99999, background: 'rgba(0,0,0,0.85)', color: '#0f0', fontSize: '10px', fontFamily: 'monospace', padding: '6px 8px', maxHeight: '30vh', overflow: 'auto', pointerEvents: 'auto' }}>
           <button type="button" onClick={() => { audioDebugRef.current = []; setAudioDebug([]) }} style={{ float: 'right', color: '#f00', background: 'none', border: 'none', fontSize: '10px', fontFamily: 'monospace' }}>clear</button>
@@ -4303,6 +4949,15 @@ const isLoopEditorActive = editorSource === 'loop' && Boolean(generatedLoop)
             <div className="work-area-title-row">
               <p className="eyebrow">MCP 2000</p>
               <div className="title-row-actions">
+                <button
+                  type="button"
+                  className="theme-toggle view-mode-toggle"
+                  onClick={() => setViewMode('3d')}
+                  aria-label="Switch to 3D hardware view"
+                  title="3D View"
+                >
+                  3D
+                </button>
                 <button
                   type="button"
                   className="theme-toggle"
@@ -5064,7 +5719,7 @@ const isLoopEditorActive = editorSource === 'loop' && Boolean(generatedLoop)
           ) : null}
 
           <div className="pad-grid" aria-label="Sample pad grid">
-            {currentBankPads.map((pad) => {
+            {getMpcOrderedPads(currentBankPads).map((pad) => {
               const isMidiLearningPad = midiLearnPadId === pad.id
               const midiNoteNumber = midiPadNoteMappings[pad.id]
 
@@ -5119,14 +5774,15 @@ const isLoopEditorActive = editorSource === 'loop' && Boolean(generatedLoop)
 
       </section>
 
-      <Suspense fallback={null}>
-        <ChatPanel isOpen={isChatOpen} onClose={() => setIsChatOpen(false)} />
-      </Suspense>
-
       <footer className="app-footer">
         Built by Bruce Blay · <a href="https://github.com/bruceblay" target="_blank" rel="noopener noreferrer">GitHub</a> · <a href="https://meltingseason.bandcamp.com/album/curl" target="_blank" rel="noopener noreferrer">Bandcamp</a>
       </footer>
     </main>
+      )}
+
+      <Suspense fallback={null}>
+        <ChatPanel isOpen={isChatOpen} onClose={() => setIsChatOpen(false)} />
+      </Suspense>
     </TooltipProvider>
   )
 }

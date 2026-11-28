@@ -169,6 +169,7 @@ export default defineConfig(({ mode }) => {
   }
 
   return {
+    assetsInclude: ['**/*.glb'],
     plugins: [
       react(),
       {
