@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import * as THREE from 'three'
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js'
 import knobsWoodUrl from '../assets/knobs-wood.webp'
-import { PROP_CATALOG, type PlacedProp, type PropId } from '../ui/deskProps'
+import type { PlacedProp, PropId } from '../ui/deskProps'
 import { addHandTargets, type HandTarget } from '../ui/handTargets'
 import { IS_PHONE } from '../ui/phone'
 import type { SurfaceMode } from '../ui/SideDrawer'
@@ -39,8 +39,6 @@ const PRESETS: { id: CameraPreset; label: string }[] = [
   { id: 'top', label: 'Top' },
   { id: 'rear', label: 'Rear' },
 ]
-
-const PROP_LABEL_BY_ID = new Map<PropId, string>(PROP_CATALOG.map((p) => [p.id, p.label]))
 
 function fitDistance(aspect: number) {
   const tanHalfV = Math.tan(THREE.MathUtils.degToRad(32) / 2)
@@ -165,7 +163,6 @@ export function Mpc3DScene({
   const [preset, setPreset] = useState<CameraPreset>('desk')
   const [webglState, setWebglState] = useState<'ok' | 'lost' | 'unavailable'>('ok')
   const [contextKey, setContextKey] = useState(0)
-  const [hoverInfo, setHoverInfo] = useState<{ label: string; hint?: string } | null>(null)
 
   const stateRef = useRef(state)
   stateRef.current = state
@@ -1044,74 +1041,26 @@ export function Mpc3DScene({
       }
     }
 
-    let lastHoverKey = ''
-    const updateHoverInfo = (next: { label: string; hint?: string } | null) => {
-      const key = next ? `${next.label}\u0000${next.hint ?? ''}` : ''
-      if (key === lastHoverKey) return
-      lastHoverKey = key
-      setHoverInfo(next)
-    }
-
     const onPointerMove = (e: PointerEvent) => {
       const drag = activeDrags.get(e.pointerId)
       if (!drag) {
         if (activeDrags.size > 0 || isHandPointer(e)) return
         const picked = pickScene(e.clientX, e.clientY)
         if (!picked) {
-          const onSwitch = hitLightSwitch(e.clientX, e.clientY)
-          dom.style.cursor = onSwitch ? 'pointer' : 'grab'
+          dom.style.cursor = hitLightSwitch(e.clientX, e.clientY) ? 'pointer' : 'grab'
           dom.title = ''
-          updateHoverInfo(
-            onSwitch
-              ? { label: 'Wall Switch', hint: nightOn ? 'click for daylight' : 'click for night mode' }
-              : null,
-          )
         } else if (picked.kind === 'prop') {
           const isDie = picked.id === 'die' || picked.id === 'd20'
-          const propHint = isDie
+          dom.title = isDie
             ? 'click to roll · drag to move · scroll to rotate'
             : picked.id === 'candle'
               ? 'click to light / blow out · drag to move · scroll to rotate'
               : 'drag to move · scroll to rotate'
-          dom.title = ''
           dom.style.cursor = 'grab'
-          updateHoverInfo({
-            label: PROP_LABEL_BY_ID.get(picked.id) ?? picked.id,
-            hint: propHint,
-          })
         } else {
-          const ctrl = picked.ctrl
-          const k = ctrl.kind
+          const k = picked.ctrl.kind
           dom.title = ''
           dom.style.cursor = k === 'knob' || k === 'fader' || k === 'wheel' ? 'ns-resize' : 'pointer'
-          if (k === 'pad') {
-            const cur = stateRef.current
-            const pad = cur.pads[ctrl.padIndex]
-            const keyPart = pad?.keyTrigger ? `key ${pad.keyTrigger}` : ''
-            if (cur.is16LevelsOn) {
-              const semi = ctrl.padIndex - 7
-              const sign = semi >= 0 ? '+' : ''
-              updateHoverInfo({
-                label: `${ctrl.label} · 16 Levels (${sign}${semi} st)`,
-                hint: keyPart || undefined,
-              })
-            } else {
-              updateHoverInfo({
-                label: pad ? `${ctrl.label} · ${pad.label}` : ctrl.label,
-                hint: keyPart ? `${keyPart} · hit lower for louder` : 'hit lower for louder',
-              })
-            }
-          } else if (k === 'knob') {
-            updateHoverInfo({ label: ctrl.label, hint: 'drag up/down · Shift fine · double-click reset' })
-          } else if (k === 'fader') {
-            updateHoverInfo({ label: ctrl.label, hint: 'drag or click track · Shift fine · double-click reset' })
-          } else if (k === 'wheel') {
-            updateHoverInfo({ label: ctrl.label, hint: 'drag or scroll · Shift fine' })
-          } else if (k === 'lcd') {
-            updateHoverInfo({ label: 'MPC2000XL LCD', hint: 'click tabs/steps · scroll BPM' })
-          } else {
-            updateHoverInfo({ label: ctrl.label })
-          }
         }
         return
       }
@@ -1231,15 +1180,10 @@ export function Mpc3DScene({
       }
     }
 
-    const onPointerLeave = () => {
-      updateHoverInfo(null)
-    }
-
     dom.addEventListener('pointerdown', onPointerDown, true)
     dom.addEventListener('pointermove', onPointerMove)
     dom.addEventListener('pointerup', endDrag)
     dom.addEventListener('pointercancel', endDrag)
-    dom.addEventListener('pointerleave', onPointerLeave)
     dom.addEventListener('wheel', onWheel, { passive: false, capture: true })
 
     const ro = new ResizeObserver(() => {
@@ -1490,7 +1434,6 @@ export function Mpc3DScene({
       dom.removeEventListener('pointermove', onPointerMove)
       dom.removeEventListener('pointerup', endDrag)
       dom.removeEventListener('pointercancel', endDrag)
-      dom.removeEventListener('pointerleave', onPointerLeave)
       dom.removeEventListener('wheel', onWheel, true)
       removeHandTargets()
       mpcRig.dispose()
@@ -1562,13 +1505,6 @@ export function Mpc3DScene({
       )}
 
       <div className="studio3d-hud">
-        {hoverInfo && webglState === 'ok' && (
-          <div className="hud-hint" aria-live="polite">
-            <span className="hud-hint-label">{hoverInfo.label}</span>
-            {hoverInfo.hint && <span className="hud-hint-sub">{hoverInfo.hint}</span>}
-          </div>
-        )}
-
         <div className="cam-bar" role="group" aria-label="Camera angles">
           {PRESETS.map((p) => (
             <button

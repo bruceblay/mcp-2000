@@ -4186,58 +4186,6 @@ button:active:not(:disabled) {
   pointer-events: none;
 }
 
-.hud-hint {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  max-width: 100%;
-  padding: 5px 12px;
-  border-radius: 999px;
-  pointer-events: none;
-  background: rgb(236 232 223 / 0.88);
-  color: #24211d;
-  backdrop-filter: blur(10px);
-  -webkit-backdrop-filter: blur(10px);
-  box-shadow:
-    0 1px 0 rgb(255 255 255 / 0.7) inset,
-    0 0 0 1px rgb(35 35 33 / 0.12),
-    0 6px 18px -6px rgb(24 22 18 / 0.24);
-  font-family: "SF Mono", "Cascadia Mono", "Consolas", "Menlo", monospace;
-  font-size: 11px;
-  line-height: 1.25;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.studio3d.is-blue .hud-hint {
-  background: rgb(26 36 54 / 0.86);
-  color: #f0ebe0;
-  box-shadow:
-    0 1px 0 rgb(224 204 112 / 0.12) inset,
-    0 0 0 1px rgb(224 204 112 / 0.2),
-    0 8px 22px -6px rgb(0 0 0 / 0.45);
-}
-
-.studio3d.is-wood .hud-hint {
-  background: rgb(28 24 20 / 0.78);
-  color: #f3ede3;
-  box-shadow:
-    0 1px 0 rgb(255 245 230 / 0.08) inset,
-    0 0 0 1px rgb(255 245 230 / 0.12),
-    0 8px 22px -6px rgb(0 0 0 / 0.55);
-}
-
-.hud-hint-label {
-  font-weight: 700;
-  letter-spacing: 0.02em;
-}
-
-.hud-hint-sub {
-  opacity: 0.72;
-  font-weight: 500;
-}
-
 .cam-bar-sep {
   width: 1px;
   flex-shrink: 0;
@@ -4782,9 +4730,6 @@ button:active:not(:disabled) {
 @media (max-width: 640px) {
   .studio3d-hud {
     bottom: 12px;
-  }
-  .hud-hint {
-    display: none;
   }
   .cam-bar button {
     padding: 5px 10px;
