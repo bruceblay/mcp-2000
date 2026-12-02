@@ -1367,7 +1367,14 @@ export function Mpc3DScene({
 
     let raf = 0
     let contextLost = false
+    let windowFocused = typeof document !== 'undefined' ? document.hasFocus() : true
+    let lastInteractionAt = performance.now()
+    let lastRenderAt = 0
     let lastTime = performance.now()
+
+    const bumpActivity = () => {
+      lastInteractionAt = performance.now()
+    }
 
     const stopLoop = () => {
       if (raf) {
@@ -1382,10 +1389,21 @@ export function Mpc3DScene({
         return
       }
       raf = requestAnimationFrame(tick)
-      const dt = Math.min(0.05, (now - lastTime) / 1000)
-      lastTime = now
 
       const curState = stateRef.current
+      // When the window is unfocused (e.g. multiple 3D tabs/windows open side by side),
+      // throttle rendering heavily so background WebGL windows don't spin up laptop fans.
+      if (!windowFocused && now - lastInteractionAt > 1500 && !cameraGoalRef.current && activeDrags.size === 0) {
+        const minInterval = curState.isSequencePlaying || curState.isPerformanceRecording ? 100 : 500
+        if (now - lastRenderAt < minInterval) {
+          return
+        }
+      }
+
+      const dt = Math.min(0.05, (now - lastTime) / 1000)
+      lastTime = now
+      lastRenderAt = now
+
       syncEnvironment(curState.theme, scenePropsRef.current.surface)
       applyLighting(dt)
       mpcRig.update(curState, dt, now)
@@ -1417,8 +1435,18 @@ export function Mpc3DScene({
       if (document.hidden) {
         stopLoop()
       } else {
+        bumpActivity()
         startLoop()
       }
+    }
+
+    const onWindowFocus = () => {
+      windowFocused = true
+      bumpActivity()
+    }
+
+    const onWindowBlur = () => {
+      windowFocused = false
     }
 
     const onContextLost = (e: Event) => {
@@ -1436,13 +1464,23 @@ export function Mpc3DScene({
 
     dom.addEventListener('webglcontextlost', onContextLost, false)
     dom.addEventListener('webglcontextrestored', onContextRestored, false)
+    dom.addEventListener('pointerdown', bumpActivity, true)
+    dom.addEventListener('pointermove', bumpActivity)
+    dom.addEventListener('wheel', bumpActivity, { passive: true, capture: true })
     document.addEventListener('visibilitychange', onVisibilityChange)
+    window.addEventListener('focus', onWindowFocus)
+    window.addEventListener('blur', onWindowBlur)
 
     startLoop()
 
     return () => {
       stopLoop()
       document.removeEventListener('visibilitychange', onVisibilityChange)
+      window.removeEventListener('focus', onWindowFocus)
+      window.removeEventListener('blur', onWindowBlur)
+      dom.removeEventListener('pointerdown', bumpActivity, true)
+      dom.removeEventListener('pointermove', bumpActivity)
+      dom.removeEventListener('wheel', bumpActivity, true)
       dom.removeEventListener('webglcontextlost', onContextLost, false)
       dom.removeEventListener('webglcontextrestored', onContextRestored, false)
       ro.disconnect()

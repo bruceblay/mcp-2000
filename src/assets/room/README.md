@@ -7,5 +7,3 @@ The black-and-white photograph on the left wall was supplied by the builder; its
 The view through the studio window is a cropped, color-graded detail from Poly Haven’s Autumn Park panorama.
 
 https://polyhaven.com/a/autumn_park
-
-The OSB and hardwood grain are sampled from the builder’s reference photograph. The book and cassette lettering is typeset for the model.
