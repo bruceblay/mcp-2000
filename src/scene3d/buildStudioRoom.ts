@@ -565,9 +565,9 @@ export function buildStudioRoom(): StudioRoomRig {
     group.add(door)
   }
 
-  // 6. Tall Sunlit Potted Floor Plant in Back-Left Corner beside the Window
+  // 6. Tall Sunlit Potted Floor Plant on Back-Right Wall (where the bookshelf stood)
   const plant = buildFloorPlant(t)
-  plant.position.set(-81, FLOOR_Y, BACK_Z + 29)
+  plant.position.set(68, FLOOR_Y, BACK_Z + 29)
   group.add(plant)
 
   // Soft daylight from the window.
